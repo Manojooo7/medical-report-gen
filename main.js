@@ -193,6 +193,7 @@ function createBlock(type) {
   const block = document.createElement('div');
   block.className = 'block';
   block.contentEditable = 'true';
+  block.dataset.type = type;
 
   if (type === 'h1') {
     block.innerHTML = '<h1 contenteditable="true">Header</h1>';
@@ -611,4 +612,272 @@ function addResizer(container, direction) {
 
   document.addEventListener('mousemove', handleMouseMove);
   document.addEventListener('mouseup', handleMouseUp);
+}
+
+function serializeBlock(block, includeContent) {
+  const type = block.dataset.type || 'p';
+  const result = { type };
+  if (includeContent) {
+    if (type === 'img' || block.classList.contains('image-block')) {
+      const img = block.querySelector('.block-image');
+      result.src = img ? img.src : null;
+    } else {
+      const clone = block.cloneNode(true);
+      const handle = clone.querySelector('.block-resize-handle');
+      if (handle) handle.remove();
+      result.html = clone.innerHTML;
+      result.text = clone.textContent.trim();
+    }
+  }
+  return result;
+}
+
+function serializeLayout(node, includeContent) {
+  if (!node) return null;
+  if (node.classList.contains('pane')) {
+    const blocks = Array.from(node.querySelectorAll(':scope > .blocks-container > .block')).map(block =>
+      serializeBlock(block, includeContent)
+    );
+    const rect = node.getBoundingClientRect();
+    const paneLayout = {
+      type: 'pane',
+      width: rect.width,
+      height: rect.height,
+      blocks
+    };
+    return paneLayout;
+  }
+  if (node.classList.contains('split-container')) {
+    const direction = node.classList.contains('split-vertical') ? 'vertical' : 'horizontal';
+    const children = Array.from(node.children).filter(c =>
+      c.classList.contains('pane') || c.classList.contains('split-container')
+    ).map(c => serializeLayout(c, includeContent));
+    const splitLayout = {
+      type: 'split',
+      direction,
+      children
+    };
+    return splitLayout;
+  }
+  return null;
+}
+
+function getMarginsConfig() {
+  return {
+    top: marginInputs.top.value,
+    right: marginInputs.right.value,
+    bottom: marginInputs.bottom.value,
+    left: marginInputs.left.value
+  };
+}
+
+function applyMarginsConfig(margins) {
+  if (!margins) return;
+  if (typeof margins.top !== 'undefined') marginInputs.top.value = margins.top;
+  if (typeof margins.right !== 'undefined') marginInputs.right.value = margins.right;
+  if (typeof margins.bottom !== 'undefined') marginInputs.bottom.value = margins.bottom;
+  if (typeof margins.left !== 'undefined') marginInputs.left.value = margins.left;
+  updateMargins();
+}
+
+function hasReportData() {
+  const blocks = document.querySelectorAll('.pane .blocks-container .block');
+  for (const block of blocks) {
+    const type = block.dataset.type || 'p';
+    if (type === 'img' || block.classList.contains('image-block')) {
+      const img = block.querySelector('.block-image');
+      if (img && img.src && img.src.trim() !== '') {
+        return true;
+      }
+    } else {
+      const clone = block.cloneNode(true);
+      const handle = clone.querySelector('.block-resize-handle');
+      if (handle) handle.remove();
+      const text = clone.textContent.replace(/\s+/g, ' ').trim();
+      if (text.length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function downloadJSON(data, filename) {
+  const json = JSON.stringify(data, null, 2);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function saveTemplate() {
+  const root = document.getElementById('rootSplit');
+  const layout = serializeLayout(root, false);
+  const data = {
+    type: 'template',
+    margins: getMarginsConfig(),
+    layout
+  };
+  downloadJSON(data, 'template.json');
+}
+
+function saveReport() {
+  if (!hasReportData()) {
+    alert('No report data found. Add content to blocks before saving as report, or use "Save as Template".');
+    return;
+  }
+  const root = document.getElementById('rootSplit');
+  const layout = serializeLayout(root, true);
+  const data = {
+    type: 'report',
+    margins: getMarginsConfig(),
+    layout
+  };
+  downloadJSON(data, 'report.json');
+}
+
+function buildLayoutNode(layoutNode) {
+  if (!layoutNode || !layoutNode.type) return null;
+  if (layoutNode.type === 'split') {
+    const container = document.createElement('div');
+    container.className = 'split-container ' + (layoutNode.direction === 'horizontal' ? 'split-horizontal' : 'split-vertical');
+    const childPairs = [];
+    if (Array.isArray(layoutNode.children)) {
+      layoutNode.children.forEach(child => {
+        const childEl = buildLayoutNode(child);
+        if (childEl) {
+          container.appendChild(childEl);
+          childPairs.push({ el: childEl, layout: child });
+        }
+      });
+    }
+    if (childPairs.length === 2) {
+      const sizeKey = layoutNode.direction === 'horizontal' ? 'height' : 'width';
+      const size1 = typeof childPairs[0].layout[sizeKey] === 'number' ? childPairs[0].layout[sizeKey] : 1;
+      const size2 = typeof childPairs[1].layout[sizeKey] === 'number' ? childPairs[1].layout[sizeKey] : 1;
+      const total = size1 + size2;
+      if (total > 0) {
+        const r1 = size1 / total;
+        const r2 = size2 / total;
+        childPairs[0].el.style.flex = r1 + ' 1 0';
+        childPairs[1].el.style.flex = r2 + ' 1 0';
+      }
+    }
+    addResizer(container, layoutNode.direction === 'horizontal' ? 'horizontal' : 'vertical');
+    return container;
+  }
+  if (layoutNode.type === 'pane') {
+    const pane = document.createElement('div');
+    pane.className = 'pane';
+    if (typeof layoutNode.width === 'number') {
+      pane.style.width = layoutNode.width + 'px';
+    }
+    if (typeof layoutNode.height === 'number') {
+      pane.style.height = layoutNode.height + 'px';
+    }
+    const blocksContainer = document.createElement('div');
+    blocksContainer.className = 'blocks-container';
+    if (Array.isArray(layoutNode.blocks)) {
+      layoutNode.blocks.forEach(b => {
+        const blockType = b && b.type ? b.type : 'p';
+        const block = createBlock(blockType);
+        blocksContainer.appendChild(block);
+      });
+    }
+    pane.appendChild(blocksContainer);
+    return pane;
+  }
+  return null;
+}
+
+function applyLayoutFromTemplate(layout) {
+  const root = document.getElementById('rootSplit');
+  if (!root || !layout) return;
+
+  while (root.firstChild) root.removeChild(root.firstChild);
+
+  root.classList.add('split-container');
+  root.classList.remove('split-vertical', 'split-horizontal');
+
+  let direction = 'vertical';
+  let childrenLayouts = [];
+
+  if (layout.type === 'split') {
+    direction = layout.direction === 'horizontal' ? 'horizontal' : 'vertical';
+    childrenLayouts = Array.isArray(layout.children) ? layout.children : [];
+  } else if (layout.type === 'pane') {
+    direction = 'vertical';
+    childrenLayouts = [layout];
+  }
+
+  root.classList.add(direction === 'horizontal' ? 'split-horizontal' : 'split-vertical');
+
+  childrenLayouts.forEach(childLayout => {
+    const childEl = buildLayoutNode(childLayout);
+    if (childEl) root.appendChild(childEl);
+  });
+
+  addResizer(root, direction);
+
+  if (selectedPane) selectedPane.classList.remove('selected');
+  selectedPane = root.querySelector('.pane');
+  if (selectedPane) selectedPane.classList.add('selected');
+}
+
+function loadTemplateFromObject(data) {
+  if (!data || typeof data !== 'object') {
+    alert('Invalid template format.');
+    return;
+  }
+
+  if (data.margins) {
+    applyMarginsConfig(data.margins);
+  }
+
+  if (!data.layout) {
+    alert('Template has no layout.');
+    return;
+  }
+
+  applyLayoutFromTemplate(data.layout);
+}
+
+const saveTemplateBtn = document.getElementById('saveTemplateBtn');
+const saveReportBtn = document.getElementById('saveReportBtn');
+const loadTemplateBtn = document.getElementById('loadTemplateBtn');
+const loadTemplateInput = document.getElementById('loadTemplateInput');
+
+if (saveTemplateBtn) {
+  saveTemplateBtn.addEventListener('click', saveTemplate);
+}
+if (saveReportBtn) {
+  saveReportBtn.addEventListener('click', saveReport);
+}
+if (loadTemplateBtn && loadTemplateInput) {
+  loadTemplateBtn.addEventListener('click', () => {
+    loadTemplateInput.click();
+  });
+
+  loadTemplateInput.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const data = JSON.parse(event.target.result);
+        loadTemplateFromObject(data);
+      } catch (err) {
+        alert('Failed to load template: invalid JSON file.');
+      }
+    };
+    reader.readAsText(file);
+
+    e.target.value = '';
+  });
 }
